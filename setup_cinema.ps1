@@ -1,39 +1,87 @@
+
+# Set-ExecutionPolicy Bypass -Scope Process -Force; irm "https://raw.githubusercontent.com/Mahaboob929/cinema/main/setup_cinema.ps1" | iex
+# ==========================================
+# CINEMA WINDOWS SERVICE INSTALLER
+# ==========================================
+
 # 1. Configuration
 $InstallDir = "C:\Services\CinemaService"
-$MegaLink = "https://mega.nz/file/D3wElbaI#1BfSrDKeh7WZ7XwMNkZwkv61UYZrNRIxbEwV2Ww5M7M"
-$WinSWExeSource = "C:\Path\To\Your\Downloaded\WinSW.exe" # <-- UPDATE THIS PATH to where you downloaded the WinSW executable
+$DownloadUrl = "https://mega.nz/file/D3wElbaI#1BfSrDKeh7WZ7XwMNkZwkv61UYZrNRIxbEwV2Ww5M7M"
 $TargetExeName = "software.exe"
+$ServiceName = "cinema"
 
-# 2. Setup Directory
-if (!(Test-Path $InstallDir)) { New-Item -Path $InstallDir -ItemType Directory -Force }
-Set-Location -Path $InstallDir
+# 2. Check Administrator Privileges
+$IsAdmin = ([Security.Principal.WindowsPrincipal] `
+    [Security.Principal.WindowsIdentity]::GetCurrent()
+).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-# 3. Download from Mega (Ensure megatools is in your PATH)
-Write-Host "Downloading software..."
-megatools dl $MegaLink --path $InstallDir
-# Note: Rename the downloaded file to your target name
-Rename-Item "$InstallDir\*" $TargetExeName -ErrorAction SilentlyContinue
+if (!$IsAdmin) {
+    throw "Please run PowerShell as Administrator."
+}
 
-# 4. Setup Service Wrapper (Renaming WinSW to cinema.exe)
-Copy-Item $WinSWExeSource -Destination "$InstallDir\cinema.exe"
+# 3. Create Installation Directory
+New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
-# 5. Create Configuration XML (Targeting 'cinema')
-$XmlContent = @"
-<service>
-  <id>cinema</id>
-  <name>cinema</name>
-  <description>Auto-start wrapper for cinema application</description>
-  <executable>$InstallDir\$TargetExeName</executable>
-  <startmode>Automatic</startmode>
-</service>
-"@
-$XmlContent | Out-File -FilePath "$InstallDir\cinema.xml" -Encoding utf8
+$OutputFile = Join-Path $InstallDir $TargetExeName
 
-# 6. Install and Start Service
-& "$InstallDir\cinema.exe" install
-& "$InstallDir\cinema.exe" start
+# 4. Download Application
+Write-Host "Downloading Cinema application..."
 
-# 7. Setup Time-Based Execution (Example: Start at 08:00 AM daily)
-schtasks /create /tn "Cinema_Daily_Start" /tr "'$InstallDir\cinema.exe' start" /sc daily /st 08:00
+Invoke-WebRequest -Uri $DownloadUrl -OutFile $OutputFile
 
-Write-Host "Service 'cinema' installed and Scheduled Task created."
+if (!(Test-Path $OutputFile)) {
+    throw "Application download failed."
+}
+
+# 5. Create Windows Service
+Write-Host "Configuring Windows service..."
+
+$ExistingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+
+if ($ExistingService) {
+
+    # Stop existing service before updating
+    if ($ExistingService.Status -ne "Stopped") {
+        sc.exe stop $ServiceName
+        Start-Sleep -Seconds 3
+    }
+
+    # Update existing service configuration
+    sc.exe config $ServiceName binPath= "`"$OutputFile`"" start= auto
+
+} else {
+
+    # Create new Windows service
+    sc.exe create $ServiceName `
+        binPath= "`"$OutputFile`"" `
+        start= auto `
+        DisplayName= "Cinema Service"
+}
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Windows service configuration failed."
+}
+
+# 6. Set Service Description
+sc.exe description $ServiceName "Cinema application background service"
+
+# 7. Configure Automatic Recovery
+Write-Host "Configuring service recovery..."
+
+sc.exe failure $ServiceName `
+    reset= 86400 `
+    actions= restart/60000/restart/60000/restart/60000
+
+sc.exe failureflag $ServiceName 1
+
+# 8. Start Service
+Write-Host "Starting Cinema service..."
+
+sc.exe start $ServiceName
+
+Write-Host ""
+Write-Host "======================================"
+Write-Host " Cinema Service Installation Complete"
+Write-Host "======================================"
+
+Get-Service -Name $ServiceName
